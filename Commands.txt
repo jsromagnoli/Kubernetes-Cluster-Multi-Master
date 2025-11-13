@@ -1,0 +1,410 @@
+# Instalação Kubernetes Multi-Master com HAProxy
+
+## Arquitetura
+- **3 Masters**: master1, master2, master3
+- **3 Workers**: worker1, worker2, worker3
+- **1 HAProxy**: haproxy (load balancer)
+- **OS**: Ubuntu Server 24.04 AMD64
+
+## 📋 Pré-requisitos na AWS
+
+### Especificações Mínimas
+- **Masters**: t3.medium (2 vCPU, 4GB RAM)
+- **Workers**: t3.medium ou superior
+- **HAProxy**: t3.small (2 vCPU, 2GB RAM)
+
+### Security Group
+Libere as seguintes portas:
+- **HAProxy**: 6443, 8443 (API Server)
+- **Masters**: 6443, 2379-2380, 10250-10252
+- **Workers**: 10250, 30000-32767
+- **Todas**: 22 (SSH)
+
+---
+
+## FASE 1: Preparação de TODAS as Máquinas (Masters + Workers)
+
+Execute em **master1, master2, master3, worker1, worker2, worker3**:
+
+### 1.1 - Atualizar Sistema
+```bash
+sudo apt update && sudo apt upgrade -y
+```
+
+### 1.2 - Configurar Hostname
+Em cada máquina, defina o hostname apropriado:
+```bash
+# No master1
+sudo hostnamectl set-hostname master1
+
+# No master2
+sudo hostnamectl set-hostname master2
+
+# No master3
+sudo hostnamectl set-hostname master3
+
+# No worker1
+sudo hostnamectl set-hostname worker1
+
+# No worker2
+sudo hostnamectl set-hostname worker2
+
+# No worker3
+sudo hostnamectl set-hostname worker3
+```
+
+### 1.3 - Configurar /etc/hosts
+Em **TODAS** as máquinas (masters e workers), adicione:
+```bash
+sudo tee -a /etc/hosts <<EOF
+# IPs privados da AWS
+<IP_HAPROXY>    haproxy
+<IP_MASTER1>    master1
+<IP_MASTER2>    master2
+<IP_MASTER3>    master3
+<IP_WORKER1>    worker1
+<IP_WORKER2>    worker2
+<IP_WORKER3>    worker3
+EOF
+```
+
+### 1.4 - Desabilitar Swap
+```bash
+sudo swapoff -a
+sudo sed -i '/ swap / s/^/#/' /etc/fstab
+```
+
+### 1.5 - Carregar Módulos do Kernel
+```bash
+cat <<EOF | sudo tee /etc/modules-load.d/k8s.conf
+overlay
+br_netfilter
+EOF
+
+sudo modprobe overlay
+sudo modprobe br_netfilter
+```
+
+### 1.6 - Configurar Parâmetros sysctl
+```bash
+cat <<EOF | sudo tee /etc/sysctl.d/k8s.conf
+net.bridge.bridge-nf-call-iptables  = 1
+net.bridge.bridge-nf-call-ip6tables = 1
+net.ipv4.ip_forward                 = 1
+EOF
+
+sudo sysctl --system
+```
+
+### 1.7 - Instalar Containerd
+```bash
+sudo apt install -y containerd
+
+# Criar configuração padrão
+sudo mkdir -p /etc/containerd
+containerd config default | sudo tee /etc/containerd/config.toml
+
+# Habilitar SystemdCgroup
+sudo sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/config.toml
+
+# Reiniciar containerd
+sudo systemctl restart containerd
+sudo systemctl enable containerd
+```
+
+### 1.8 - Instalar Pacotes Kubernetes
+```bash
+# Adicionar chave GPG
+sudo apt install -y apt-transport-https ca-certificates curl gpg
+curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.31/deb/Release.key | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+# Adicionar repositório
+echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.31/deb/ /' | sudo tee /etc/apt/sources.list.d/kubernetes.list
+
+# Instalar kubelet, kubeadm e kubectl
+sudo apt update
+sudo apt install -y kubelet kubeadm kubectl
+sudo apt-mark hold kubelet kubeadm kubectl
+
+# Habilitar kubelet
+sudo systemctl enable kubelet
+```
+
+---
+
+## FASE 2: Configuração do HAProxy
+
+Execute **apenas no servidor HAProxy**:
+
+### 2.1 - Instalar HAProxy
+```bash
+sudo apt update
+sudo apt install -y haproxy
+```
+
+### 2.2 - Configurar HAProxy
+```bash
+sudo tee /etc/haproxy/haproxy.cfg <<EOF
+global
+    log /dev/log local0
+    log /dev/log local1 notice
+    chroot /var/lib/haproxy
+    stats socket /run/haproxy/admin.sock mode 660 level admin
+    stats timeout 30s
+    user haproxy
+    group haproxy
+    daemon
+
+defaults
+    log     global
+    mode    http
+    option  httplog
+    option  dontlognull
+    timeout connect 5000
+    timeout client  50000
+    timeout server  50000
+
+# Frontend para API Server Kubernetes
+frontend kubernetes-api
+    bind *:6443
+    mode tcp
+    option tcplog
+    default_backend kubernetes-masters
+
+# Backend com os 3 masters
+backend kubernetes-masters
+    mode tcp
+    balance roundrobin
+    option tcp-check
+    server master1 <IP_MASTER1>:6443 check fall 3 rise 2
+    server master2 <IP_MASTER2>:6443 check fall 3 rise 2
+    server master3 <IP_MASTER3>:6443 check fall 3 rise 2
+
+# Stats page (opcional)
+listen stats
+    bind *:8080
+    mode http
+    stats enable
+    stats uri /stats
+    stats refresh 30s
+    stats auth admin:senha123
+EOF
+```
+
+### 2.3 - Reiniciar HAProxy
+```bash
+sudo systemctl restart haproxy
+sudo systemctl enable haproxy
+sudo systemctl status haproxy
+```
+
+---
+
+## FASE 3: Inicializar Primeiro Master
+
+Execute **apenas no master1**:
+
+### 3.1 - Criar Arquivo de Configuração kubeadm
+```bash
+cat <<EOF > kubeadm-config.yaml
+apiVersion: kubeadm.k8s.io/v1beta3
+kind: ClusterConfiguration
+kubernetesVersion: v1.31.0
+controlPlaneEndpoint: "haproxy:6443"
+networking:
+  podSubnet: "10.244.0.0/16"
+apiServer:
+  certSANs:
+  - "haproxy"
+  - "<IP_HAPROXY>"
+  - "<IP_MASTER1>"
+  - "<IP_MASTER2>"
+  - "<IP_MASTER3>"
+---
+apiVersion: kubeadm.k8s.io/v1beta3
+kind: InitConfiguration
+localAPIEndpoint:
+  advertiseAddress: "<IP_MASTER1>"
+  bindPort: 6443
+EOF
+```
+
+### 3.2 - Inicializar Cluster
+```bash
+sudo kubeadm init --config=kubeadm-config.yaml --upload-certs
+```
+
+**⚠️ IMPORTANTE**: Salve as saídas do comando acima! Você verá:
+- Comando para adicionar **control-plane** (masters)
+- Comando para adicionar **workers**
+- Certificate key (válido por 2 horas)
+
+### 3.3 - Configurar kubectl
+```bash
+mkdir -p $HOME/.kube
+sudo cp -i /etc/kubernetes/admin.conf $HOME/.kube/config
+sudo chown $(id -u):$(id -g) $HOME/.kube/config
+```
+
+### 3.4 - Instalar CNI (Calico)
+```bash
+kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.27.0/manifests/tigera-operator.yaml
+kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.27.0/manifests/custom-resources.yaml
+```
+
+### 3.5 - Verificar Status
+```bash
+kubectl get nodes
+kubectl get pods -A
+```
+
+---
+
+## FASE 4: Adicionar Outros Masters
+
+Execute no **master2** e **master3**:
+
+### 4.1 - Adicionar Master ao Cluster
+Use o comando fornecido na saída do `kubeadm init` (será algo como):
+```bash
+sudo kubeadm join haproxy:6443 --token <TOKEN> \
+    --discovery-token-ca-cert-hash sha256:<HASH> \
+    --control-plane --certificate-key <CERT_KEY> \
+    --apiserver-advertise-address=<IP_DESTE_MASTER>
+```
+
+### 4.2 - Configurar kubectl (em cada master)
+```bash
+mkdir -p $HOME/.kube
+sudo cp -i /etc/kubernetes/admin.conf $HOME/.kube/config
+sudo chown $(id -u):$(id -g) $HOME/.kube/config
+```
+
+### 4.3 - Verificar
+No master1, verifique:
+```bash
+kubectl get nodes
+```
+Você deve ver os 3 masters listados.
+
+---
+
+## FASE 5: Adicionar Workers
+
+Execute no **worker1, worker2 e worker3**:
+
+### 5.1 - Adicionar Worker ao Cluster
+Use o comando de join para workers (fornecido no `kubeadm init`):
+```bash
+sudo kubeadm join haproxy:6443 --token <TOKEN> \
+    --discovery-token-ca-cert-hash sha256:<HASH>
+```
+
+### 5.2 - Verificar do Master
+No master1:
+```bash
+kubectl get nodes
+```
+
+Aguarde até que todos os nodes estejam com status `Ready`.
+
+---
+
+## FASE 6: Verificações Finais
+
+### 6.1 - Verificar Nodes
+```bash
+kubectl get nodes -o wide
+```
+
+### 6.2 - Verificar Pods de Sistema
+```bash
+kubectl get pods -A
+```
+
+### 6.3 - Testar Deploy
+```bash
+# Criar deployment de teste
+kubectl create deployment nginx --image=nginx --replicas=3
+
+# Expor serviço
+kubectl expose deployment nginx --port=80 --type=NodePort
+
+# Verificar
+kubectl get pods,svc
+```
+
+### 6.4 - Verificar HA
+Teste a alta disponibilidade:
+```bash
+# Do seu computador local, teste o acesso via HAProxy
+curl http://<IP_HAPROXY>:8080/stats
+
+# Parar um master e verificar se o cluster continua funcionando
+# No master2:
+sudo systemctl stop kubelet
+
+# No master1, verificar que o cluster ainda responde:
+kubectl get nodes
+```
+
+---
+
+## 🔧 Comandos Úteis
+
+### Gerar Novo Token (se expirou)
+```bash
+# No master1
+kubeadm token create --print-join-command
+```
+
+### Gerar Novo Certificate Key
+```bash
+# No master1
+sudo kubeadm init phase upload-certs --upload-certs
+```
+
+### Verificar Logs
+```bash
+# Logs do kubelet
+sudo journalctl -u kubelet -f
+
+# Logs de um pod
+kubectl logs <pod-name> -n <namespace>
+```
+
+### Remover um Node
+```bash
+# Primeiro, drenar o node
+kubectl drain <node-name> --ignore-daemonsets --delete-emptydir-data
+
+# Depois remover
+kubectl delete node <node-name>
+
+# No próprio node, fazer reset
+sudo kubeadm reset
+```
+
+---
+
+## 📊 Arquitetura Final
+
+```
+                    ┌─────────────┐
+                    │   HAProxy   │
+                    │  (6443)     │
+                    └─────┬───────┘
+                          │
+           ┌──────────────┼──────────────┐
+           │              │              │
+      ┌────▼────┐    ┌────▼────┐   ┌────▼────┐
+      │ Master1 │    │ Master2 │   │ Master3 │
+      │ (etcd)  │◄───┤ (etcd)  │◄──┤ (etcd)  │
+      └────┬────┘    └────┬────┘   └────┬────┘
+           │              │              │
+    ┌──────┼──────────────┼──────────────┼
+    │      │              │              │      
+┌───▼───┐ ┌▼──────┐  ┌───▼───┐     ┌───▼───┐
+│Worker1│ │Worker2│  │Worker3│     │ Pods  │
+└───────┘ └───────┘  └───────┘     └───────┘
+```
