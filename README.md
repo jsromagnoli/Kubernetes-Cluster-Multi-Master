@@ -1,13 +1,13 @@
 # Cluster Kubernetes Multi-Master com Alta Disponibilidade (HA)
 
 
-## 📋 Sobre o Projeto
+##  Sobre o Projeto
 
 Este projeto implementa um cluster Kubernetes de produção com alta disponibilidade (HA), utilizando múltiplos control planes (masters) e um load balancer HAProxy para distribuição de carga e tolerância a falhas.
 
 A arquitetura foi projetada para suportar falhas de até 2 masters simultaneamente, garantindo continuidade operacional do cluster.
 
-## 🏗️ Arquitetura
+##  Arquitetura
 
 ```
                     ┌─────────────────┐
@@ -33,7 +33,7 @@ A arquitetura foi projetada para suportar falhas de até 2 masters simultaneamen
    └───────┘ └───────┘  └───────┘     └─────────┘
 ```
 
-## 🚀 Componentes do Cluster
+##  Componentes do Cluster
 
 ### Infraestrutura
 
@@ -52,7 +52,7 @@ A arquitetura foi projetada para suportar falhas de até 2 masters simultaneamen
 - **Load Balancer**: HAProxy 2.x
 - **Cloud Provider**: AWS (EC2)
 
-## ✨ Características
+##  Características
 
 - ✅ **Alta Disponibilidade**: 3 control planes com etcd distribuído
 - ✅ **Tolerância a Falhas**: Suporta falha de até 2 masters
@@ -62,7 +62,7 @@ A arquitetura foi projetada para suportar falhas de até 2 masters simultaneamen
 - ✅ **Segurança**: Comunicação TLS entre componentes
 - ✅ **Produção-Ready**: Configuração enterprise-grade
 
-## 📦 Pré-requisitos
+##  Pré-requisitos
 
 ### AWS
 
@@ -131,7 +131,7 @@ Consulte o arquivo [INSTALL.md](INSTALL.md) para instruções detalhadas passo a
 5. Adição dos workers
 6. Validação do cluster
 
-## 🔐 Configuração de Segurança
+##  Configuração de Segurança
 
 ### Security Group (AWS)
 
@@ -169,8 +169,7 @@ Para renovar:
 ```bash
 sudo kubeadm certs renew all
 ```
-
-## 📊 Monitoramento
+##  Monitoramento
 
 ### Verificar Status do Cluster
 
@@ -195,7 +194,7 @@ Acesse: `http://<IP_HAPROXY>:8080/stats`
 - **Usuário**: admin
 - **Senha**: senha123
 
-## 🧪 Testes de Alta Disponibilidade
+##  Testes de Alta Disponibilidade
 
 ### Teste 1: Failover do Master
 
@@ -227,7 +226,7 @@ kubectl expose deployment nginx --port=80 --type=NodePort
 kubectl get pods -o wide
 ```
 
-## 🔧 Manutenção
+##  Manutenção
 
 ### Adicionar Novo Worker
 
@@ -274,7 +273,7 @@ sudo apt-mark hold kubelet kubectl
 sudo systemctl restart kubelet
 ```
 
-## 📈 Escalabilidade
+##  Escalabilidade
 
 ### Adicionar Mais Masters (5, 7, etc.)
 
